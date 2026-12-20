@@ -23,9 +23,7 @@ const defaults = {
 };
 
 const SUPABASE_URL = "https://jnzgwzxghxbgtsugsatc.supabase.co";
-
-const SUPABASE_KEY =
-  "sb_publishable_6kGr7RTjDiB1i4SEUIdLsA_EhvWbZwT";
+const SUPABASE_KEY = "sb_publishable_6kGr7RTjDiB1i4SEUIdLsA_EhvWbZwT";
 
 const supabase = window.supabase.createClient(
   SUPABASE_URL,
@@ -36,7 +34,7 @@ const money = n =>
   new Intl.NumberFormat("fr-FR", {
     style: "currency",
     currency: "EUR"
-  }).format(n || 0);
+  }).format(Number(n) || 0);
 
 const storageKey = "budgetDeuxV1";
 
@@ -49,20 +47,16 @@ let data = JSON.parse(
 };
 
 let currentUser = null;
-let saving = false;
+let syncQueue = Promise.resolve();
 
 const $ = id => document.getElementById(id);
 
 function status(message, error = false) {
-  const elements = [
-    $("syncStatus"),
-    $("authSyncStatus")
-  ];
-
-  elements.forEach(el => {
-    if (el) {
-      el.textContent = message;
-      el.classList.toggle("error", error);
+  ["syncStatus", "authSyncStatus"].forEach(id => {
+    const element = $(id);
+    if (element) {
+      element.textContent = message;
+      element.classList.toggle("error", error);
     }
   });
 }
@@ -73,6 +67,28 @@ function saveLocal() {
 
 function newId() {
   return crypto.randomUUID();
+}
+
+function validId(id) {
+  return typeof id === "string" &&
+    /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(id);
+}
+
+function normalizeData() {
+  data.budgets = {
+    ...defaults,
+    ...(data.budgets || {})
+  };
+
+  data.fixed = (data.fixed || []).map(item => ({
+    ...item,
+    id: validId(item.id) ? item.id : newId()
+  }));
+
+  data.transactions = (data.transactions || []).map(item => ({
+    ...item,
+    id: validId(item.id) ? item.id : newId()
+  }));
 }
 
 function escapeHTML(value) {
@@ -96,27 +112,6 @@ function inMonth(transaction) {
   return String(transaction.date).startsWith(month());
 }
 
-function normalizeData() {
-  data.budgets = {
-    ...defaults,
-    ...(data.budgets || {})
-  };
-
-  data.fixed = (data.fixed || []).map(item => ({
-    ...item,
-    id: item.id && typeof item.id === "string"
-      ? item.id
-      : newId()
-  }));
-
-  data.transactions = (data.transactions || []).map(item => ({
-    ...item,
-    id: item.id && typeof item.id === "string"
-      ? item.id
-      : newId()
-  }));
-}
-
 function totals() {
   const transactions = data.transactions.filter(inMonth);
 
@@ -129,8 +124,7 @@ function totals() {
     .reduce((sum, t) => sum + Number(t.amount), 0);
 
   const fixed = data.fixed.reduce(
-    (sum, f) => sum + Number(f.amount),
-    0
+    (sum, f) => sum + Number(f.amount), 0
   );
 
   return {
@@ -159,7 +153,6 @@ function render() {
       .reduce((sum, x) => sum + Number(x.amount), 0);
 
     const budget = Number(data.budgets[category] || 0);
-
     const percent = budget
       ? Math.min(100, used / budget * 100)
       : 0;
@@ -170,11 +163,9 @@ function render() {
           <span>${escapeHTML(category)}</span>
           <span>${money(budget)}</span>
         </div>
-
         <div class="env-meta">
           ${money(used)} dépensés · ${money(budget - used)} restants
         </div>
-
         <div class="bar">
           <i style="width:${percent}%"></i>
         </div>
@@ -208,104 +199,105 @@ function render() {
         <td class="${x.type === "income" ? "positive" : "negative"}">
           ${x.type === "income" ? "+" : "−"}${money(x.amount)}
         </td>
-        <td>
-          <button data-del-tx="${escapeHTML(x.id)}">×</button>
-        </td>
+        <td><button data-del-tx="${escapeHTML(x.id)}">×</button></td>
       </tr>
     `).join("")
     : "<tr><td colspan='5'>Aucune opération pour cette période.</td></tr>";
 }
 
-/* ENVOI DES DONNÉES VERS SUPABASE */
+/* SYNCHRONISATION SÉCURISÉE */
 
-async function syncToCloud() {
-  if (!currentUser || saving) return;
+function syncToCloud() {
+  if (!currentUser) return Promise.resolve();
 
-  saving = true;
-  status("Synchronisation en cours…");
+  syncQueue = syncQueue.then(async () => {
+    if (!currentUser) return;
 
-  try {
     const userId = currentUser.id;
 
-    // Enveloppes : remplacement des enveloppes de ce compte uniquement.
-    const deleteBudgets = await supabase
-      .from("budget_envelopes")
-      .delete()
-      .eq("user_id", userId);
+    status("Synchronisation en cours…");
 
-    if (deleteBudgets.error) throw deleteBudgets.error;
+    try {
+      // Synchronisation des enveloppes
+      for (const category of cats) {
+        const { error } = await supabase
+          .from("budget_envelopes")
+          .upsert({
+            user_id: userId,
+            category,
+            monthly_limit: Number(data.budgets[category] || 0)
+          }, {
+            onConflict: "user_id,category"
+          });
 
-    const budgets = cats.map(category => ({
-      user_id: userId,
-      category,
-      monthly_limit: Number(data.budgets[category] || 0)
-    }));
+        if (error) throw error;
+      }
 
-    const insertBudgets = await supabase
-      .from("budget_envelopes")
-      .insert(budgets);
+      // Synchronisation des charges fixes
+      if (data.fixed.length) {
+        const fixedRows = data.fixed.map(item => ({
+          id: item.id,
+          user_id: userId,
+          label: item.name,
+          monthly_amount: Number(item.amount)
+        }));
 
-    if (insertBudgets.error) throw insertBudgets.error;
+        const { error } = await supabase
+          .from("fixed_charges")
+          .upsert(fixedRows);
 
-    // Charges fixes.
-    const deleteFixed = await supabase
-      .from("fixed_charges")
-      .delete()
-      .eq("user_id", userId);
+        if (error) throw error;
+      }
 
-    if (deleteFixed.error) throw deleteFixed.error;
+      // Synchronisation des transactions
+      if (data.transactions.length) {
+        const transactionRows = data.transactions.map(item => ({
+          id: item.id,
+          user_id: userId,
+          label: item.label,
+          amount: Number(item.amount),
+          transaction_type: item.type,
+          category: item.category,
+          transaction_date: item.date,
+          source: "manual"
+        }));
 
-    const fixed = data.fixed.map(item => ({
-      user_id: userId,
-      label: item.name,
-      monthly_amount: Number(item.amount)
-    }));
+        const { error } = await supabase
+          .from("transactions")
+          .upsert(transactionRows);
 
-    if (fixed.length) {
-      const insertFixed = await supabase
-        .from("fixed_charges")
-        .insert(fixed);
+        if (error) throw error;
+      }
 
-      if (insertFixed.error) throw insertFixed.error;
+      status("Données synchronisées ✓");
+
+    } catch (error) {
+      console.error(error);
+      status("Erreur de synchronisation : " + error.message, true);
     }
+  });
 
-    // Transactions.
-    const deleteTransactions = await supabase
-      .from("transactions")
-      .delete()
-      .eq("user_id", userId);
-
-    if (deleteTransactions.error) throw deleteTransactions.error;
-
-    const transactions = data.transactions.map(item => ({
-      user_id: userId,
-      label: item.label,
-      amount: Number(item.amount),
-      transaction_type: item.type,
-      category: item.category,
-      transaction_date: item.date,
-      source: "manual"
-    }));
-
-    if (transactions.length) {
-      const insertTransactions = await supabase
-        .from("transactions")
-        .insert(transactions);
-
-      if (insertTransactions.error) throw insertTransactions.error;
-    }
-
-    status("Données synchronisées ✓");
-
-  } catch (error) {
-    console.error(error);
-    status("Erreur : " + error.message, true);
-  }
-
-  saving = false;
+  return syncQueue;
 }
 
-/* RÉCUPÉRATION DES DONNÉES */
+/* SUPPRESSION INDIVIDUELLE DANS LE CLOUD */
+
+async function deleteCloudRow(table, id) {
+  if (!currentUser) return;
+
+  const { error } = await supabase
+    .from(table)
+    .delete()
+    .eq("id", id)
+    .eq("user_id", currentUser.id);
+
+  if (error) {
+    console.error(error);
+    status("Erreur de suppression : " + error.message, true);
+  }
+}
+
+/* CHARGEMENT DES DONNÉES */
 
 async function loadFromCloud() {
   status("Chargement des données…");
@@ -313,7 +305,6 @@ async function loadFromCloud() {
   const userId = currentUser.id;
 
   const [budgets, fixed, transactions] = await Promise.all([
-
     supabase
       .from("budget_envelopes")
       .select("*")
@@ -328,7 +319,6 @@ async function loadFromCloud() {
       .from("transactions")
       .select("*")
       .eq("user_id", userId)
-
   ]);
 
   if (budgets.error) throw budgets.error;
@@ -341,12 +331,10 @@ async function loadFromCloud() {
     transactions.data.length;
 
   if (cloudHasData) {
-
     data.budgets = { ...defaults };
 
     budgets.data.forEach(item => {
-      data.budgets[item.category] =
-        Number(item.monthly_limit);
+      data.budgets[item.category] = Number(item.monthly_limit);
     });
 
     data.fixed = fixed.data.map(item => ({
@@ -365,11 +353,9 @@ async function loadFromCloud() {
     }));
 
   } else {
-
-    // Première connexion : on conserve les données locales
-    // et on les envoie dans le compte du foyer.
-
+    // Premier chargement : transfert des données locales
     normalizeData();
+    saveLocal();
     await syncToCloud();
   }
 
@@ -413,7 +399,7 @@ async function signup() {
   const password = $("password").value;
 
   if (!email || password.length < 6) {
-    status("Vérifie ton e-mail et utilise au moins 6 caractères pour le mot de passe.", true);
+    status("Vérifie ton e-mail et utilise au moins 6 caractères.", true);
     return;
   }
 
@@ -437,14 +423,13 @@ async function signup() {
   }
 }
 
-/* DÉMARRAGE DE L'APPLICATION */
+/* DÉMARRAGE */
 
 async function startApp(session) {
   currentUser = session.user;
 
   $("authPanel").hidden = true;
   $("appContent").hidden = false;
-
   $("signedInAs").textContent = currentUser.email;
 
   try {
@@ -495,7 +480,6 @@ $("transactionForm").addEventListener("submit", async event => {
   });
 
   event.target.reset();
-
   $("date").value = new Date().toISOString().slice(0, 10);
 
   saveLocal();
@@ -565,36 +549,37 @@ $("saveFixed").onclick = async event => {
 /* SUPPRESSION */
 
 document.addEventListener("click", async event => {
-
   if (event.target.dataset.delFixed !== undefined) {
-    data.fixed.splice(
-      Number(event.target.dataset.delFixed),
-      1
-    );
+    const index = Number(event.target.dataset.delFixed);
+    const item = data.fixed[index];
+
+    if (!item) return;
+
+    data.fixed.splice(index, 1);
 
     saveLocal();
     render();
 
-    await syncToCloud();
+    await deleteCloudRow("fixed_charges", item.id);
   }
 
   if (event.target.dataset.delTx) {
+    const id = event.target.dataset.delTx;
+
     data.transactions = data.transactions.filter(
-      item => String(item.id) !== event.target.dataset.delTx
+      item => item.id !== id
     );
 
     saveLocal();
     render();
 
-    await syncToCloud();
+    await deleteCloudRow("transactions", id);
   }
-
 });
 
 /* EXPORT CSV */
 
 $("export").onclick = () => {
-
   const lines = [
     "date;libelle;type;categorie;montant",
 
@@ -617,7 +602,6 @@ $("export").onclick = () => {
   );
 
   const link = document.createElement("a");
-
   link.href = URL.createObjectURL(blob);
   link.download = "mon-budget.csv";
   link.click();
@@ -628,7 +612,6 @@ $("export").onclick = () => {
 /* INITIALISATION */
 
 (async function init() {
-
   normalizeData();
   saveLocal();
   render();
@@ -646,8 +629,6 @@ $("export").onclick = () => {
   } else {
     $("authPanel").hidden = false;
     $("appContent").hidden = true;
-
     status("Connecte-toi ou crée le compte du foyer.");
   }
-
 })();
