@@ -1,3 +1,4 @@
+alert("TEST APP JS : le fichier est bien chargé !");
 const cats = [
   "Logement",
   "Courses",
