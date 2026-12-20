@@ -25,10 +25,17 @@ const defaults = {
 const SUPABASE_URL = "https://jnzgwzxghxbgtsugsatc.supabase.co";
 const SUPABASE_KEY = "sb_publishable_6kGr7RTjDiB1i4SEUIdLsA_EhvWbZwT";
 
+if (!window.supabase) {
+  alert("ERREUR : Supabase ne s'est pas chargé. Vérifie ta connexion internet.");
+  throw new Error("Supabase non chargé");
+}
+
 const supabase = window.supabase.createClient(
   SUPABASE_URL,
   SUPABASE_KEY
 );
+
+alert("Application chargée correctement !");
 
 const money = n =>
   new Intl.NumberFormat("fr-FR", {
