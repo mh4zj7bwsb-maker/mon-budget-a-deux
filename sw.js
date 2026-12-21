@@ -1,1 +1,7 @@
-const CACHE="budget-deux-v1";const ASSETS=["./","./index.html","./style.css","./app.js","./manifest.json","./icon.svg"];self.addEventListener("install",e=>e.waitUntil(caches.open(CACHE).then(c=>c.addAll(ASSETS))));self.addEventListener("fetch",e=>e.respondWith(caches.match(e.request).then(r=>r||fetch(e.request))));
+// Retire l'ancien cache qui pouvait afficher une version périmée du site.
+self.addEventListener("install", () => self.skipWaiting());
+self.addEventListener("activate", event => event.waitUntil((async () => {
+  const keys = await caches.keys();
+  await Promise.all(keys.filter(k => k.startsWith("budget-deux")).map(k => caches.delete(k)));
+  await self.registration.unregister();
+})()));

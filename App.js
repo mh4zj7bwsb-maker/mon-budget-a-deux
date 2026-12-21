@@ -1,4 +1,4 @@
-alert("TEST APP JS : le fichier est bien chargé !");
+
 const cats = [
   "Logement",
   "Courses",
@@ -31,12 +31,11 @@ if (!window.supabase) {
   throw new Error("Supabase non chargé");
 }
 
-const supabase = window.supabase.createClient(
+const db = window.supabase.createClient(
   SUPABASE_URL,
   SUPABASE_KEY
 );
 
-alert("Application chargée correctement !");
 
 const money = n =>
   new Intl.NumberFormat("fr-FR", {
@@ -228,7 +227,7 @@ function syncToCloud() {
     try {
       // Synchronisation des enveloppes
       for (const category of cats) {
-        const { error } = await supabase
+        const { error } = await db
           .from("budget_envelopes")
           .upsert({
             user_id: userId,
@@ -250,7 +249,7 @@ function syncToCloud() {
           monthly_amount: Number(item.amount)
         }));
 
-        const { error } = await supabase
+        const { error } = await db
           .from("fixed_charges")
           .upsert(fixedRows);
 
@@ -270,7 +269,7 @@ function syncToCloud() {
           source: "manual"
         }));
 
-        const { error } = await supabase
+        const { error } = await db
           .from("transactions")
           .upsert(transactionRows);
 
@@ -293,7 +292,7 @@ function syncToCloud() {
 async function deleteCloudRow(table, id) {
   if (!currentUser) return;
 
-  const { error } = await supabase
+  const { error } = await db
     .from(table)
     .delete()
     .eq("id", id)
@@ -313,17 +312,17 @@ async function loadFromCloud() {
   const userId = currentUser.id;
 
   const [budgets, fixed, transactions] = await Promise.all([
-    supabase
+    db
       .from("budget_envelopes")
       .select("*")
       .eq("user_id", userId),
 
-    supabase
+    db
       .from("fixed_charges")
       .select("*")
       .eq("user_id", userId),
 
-    supabase
+    db
       .from("transactions")
       .select("*")
       .eq("user_id", userId)
@@ -387,7 +386,7 @@ async function login() {
   status("Connexion…");
 
   const { data: result, error } =
-    await supabase.auth.signInWithPassword({
+    await db.auth.signInWithPassword({
       email,
       password
     });
@@ -414,7 +413,7 @@ async function signup() {
   status("Création du compte…");
 
   const { data: result, error } =
-    await supabase.auth.signUp({
+    await db.auth.signUp({
       email,
       password
     });
@@ -463,7 +462,7 @@ $("loginBtn").addEventListener("click", login);
 $("signupBtn").addEventListener("click", signup);
 
 $("logoutBtn").addEventListener("click", async () => {
-  await supabase.auth.signOut();
+  await db.auth.signOut();
 
   currentUser = null;
 
@@ -625,7 +624,7 @@ $("export").onclick = () => {
   render();
 
   const { data: result, error } =
-    await supabase.auth.getSession();
+    await db.auth.getSession();
 
   if (error) {
     status(error.message, true);
