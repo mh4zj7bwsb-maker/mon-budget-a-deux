@@ -8,7 +8,8 @@ const cats = [
   "Loisirs",
   "Vêtements",
   "Épargne",
-  "Autres"
+  "Autres",
+  "À vérifier"
 ];
 
 const defaults = {
@@ -319,7 +320,7 @@ async function loadFromCloud() {
   data.fixed = fixed.map(f => ({ id: f.id, name: f.label, amount: Number(f.monthly_amount) }));
   data.transactions = transactions.map(t => ({
     id: t.id, label: t.label, amount: Number(t.amount),
-    type: t.transaction_type, category: t.category, date: t.transaction_date
+    type: t.transaction_type, category: t.category, date: t.transaction_date, bankId: t.bank_transaction_id
   }));
   render();
   status("Données à jour ✓");
@@ -605,12 +606,12 @@ $("export").onclick = () => {
 
 // Mots reconnus (sans accents). Modifiables ici.
 const rules = {
-  Courses: "carrefour|leclerc|lidl|intermarche|auchan|aldi|super u|hyper u|monoprix|casino|boulangerie",
+  Courses: "carrefour|leclerc|intermar|biocoop|lidl|intermarche|auchan|aldi|super u|hyper u|monoprix|casino|boulangerie",
   Voiture: "totalenergies|total access|shell|esso|essence|gazole|carburant|peage|parking|garage|controle technique",
   Logement: "edf|engie|loyer|veolia|saur|electricite|credit immobilier",
   "Téléphone & abonnements": "orange|sfr|bouygues|sosh|free mobile|netflix|spotify|deezer|canal",
   Santé: "pharmacie|medecin|docteur|dentiste|opticien|mutuelle|laboratoire",
-  Loisirs: "restaurant|cinema|mcdonald|mcdo|burger king|kfc|pizza|fnac|cultura",
+  Loisirs: "steam|restaurant|cinema|mcdonald|mcdo|burger king|kfc|pizza|fnac|cultura",
   Vêtements: "kiabi|zara|h m|jules|celio|gemo|vetements|chaussures",
   Épargne: "livret|epargne"
 };
@@ -623,7 +624,7 @@ function guess(label) {
   const wanted = clean(label);
   if (wanted.trim().length < 3) return null;
   const past = data.transactions
-    .filter(t => t.type === "expense" && clean(t.label).trim().length >= 3)
+    .filter(t => t.type === "expense" && t.category !== "À vérifier" && clean(t.label).trim().length >= 3)
     .sort((a, b) => b.date.localeCompare(a.date));
   const known = past.find(t => clean(t.label) === wanted)
     || past.find(t => wanted.includes(clean(t.label)));
@@ -647,6 +648,130 @@ document.addEventListener("change", async event => {
   const category = event.target.value;
   if (!await save(() => db.from("transactions").update({ category })
     .eq("id", id).eq("user_id", currentUser.id))) render();
+});
+
+/* IMPORT DU RELEVÉ CRÉDIT AGRICOLE (CSV) */
+
+function parseCsv(text) {
+  const sep = /Date d.op[^\n]*;/i.test(text) ? ";" : /Date d.op[^\n]*\t/i.test(text) ? "\t" : ",";
+  const rows = [];
+  let row = [], cell = "", quoted = false;
+  for (let i = 0; i < text.length; i++) {
+    const c = text[i];
+    if (quoted) {
+      if (c !== '"') cell += c;
+      else if (text[i + 1] === '"') { cell += c; i++; }
+      else quoted = false;
+    } else if (c === '"' && !cell.trim()) { quoted = true; cell = ""; }
+    else if (c === sep) { row.push(cell); cell = ""; }
+    else if (c === "\n") { row.push(cell); rows.push(row); row = []; cell = ""; }
+    else if (c !== "\r") cell += c;
+  }
+  row.push(cell); rows.push(row);
+  return rows;
+}
+
+const euros = value => Math.abs(Number(String(value || "").replace(/[\s€]/g, "").replace(",", ".")));
+
+// Un identifiant stable par ligne évite les doublons d'un import à l'autre.
+function entry(seen, source, date, type, amount, label, detail, transfer) {
+  const key = `${source}|${date}|${type}|${amount.toFixed(2)}|${detail}`;
+  seen[key] = (seen[key] || 0) + 1;
+  label = label.slice(0, 90);
+  return {
+    id: newId(), date, type, amount, label, source, transfer, bankId: key + "|" + seen[key],
+    category: type === "income" ? "Autres" : guess(label) || "À vérifier"
+  };
+}
+
+function readN26(rows) {
+  const names = rows[0].map(c => c.trim().toLowerCase());
+  const [iDate, iName, iIban, iType, iRef, iAmount] = ["booking date", "partner name",
+    "partner iban", "type", "payment reference", "amount (eur)"].map(n => names.indexOf(n));
+  if (iDate < 0 || iAmount < 0) return [];
+  const seen = {};
+  return rows.slice(1).flatMap(r => {
+    const date = (r[iDate] || "").trim(), value = Number(r[iAmount]);
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(date) || !value) return [];
+    const name = (r[iName] || "").trim(), ref = (r[iRef] || "").trim();
+    // Sans IBAN, un virement va vers ou vient d'un Espace N26 (arrondis compris).
+    const transfer = /transfer/i.test(r[iType] || "")
+      ? (String(r[iIban] || "").trim() ? name : "Espaces N26 (sans IBAN) : " + name) : "";
+    return [entry(seen, "n26", date, value < 0 ? "expense" : "income", Math.abs(value),
+      name || ref || "Opération N26", name + "|" + ref, transfer)];
+  });
+}
+
+function readStatement(text) {
+  const rows = parseCsv(text.replace(/^\uFEFF/, ""));
+  if (/booking date/i.test(rows[0][0])) return readN26(rows);
+  const head = rows.findIndex(r => /^date/i.test((r[0] || "").trim()) && r.some(c => /d[ée]bit/i.test(c)));
+  if (head < 0) return [];
+  const col = pattern => rows[head].findIndex(c => pattern.test(c));
+  const iLabel = col(/libell/i), iDebit = col(/d[ée]bit/i), iCredit = col(/cr[ée]dit/i);
+  const seen = {};
+  return rows.slice(head + 1).flatMap(r => {
+    const d = (r[0] || "").trim().match(/^(\d{2})\/(\d{2})\/(\d{4})$/);
+    const debit = euros(r[iDebit]), amount = debit || euros(r[iCredit]);
+    if (!d || !amount) return [];
+    const full = String(r[iLabel] || "").replace(/\s+/g, " ").trim();
+    const date = `${d[3]}-${d[2]}-${d[1]}`, type = debit ? "expense" : "income";
+    const transfer = /^virement/i.test(full) ? full.replace(/\d+/g, "").slice(0, 70) : "";
+    return [entry(seen, "ca", date, type, amount, full.slice(0, 90), full, transfer)];
+  });
+}
+
+$("import").onclick = () => $("importFile").click();
+
+$("importFile").addEventListener("change", async event => {
+  const file = event.target.files[0];
+  event.target.value = "";
+  if (!file || !currentUser) return;
+  const bytes = await file.arrayBuffer();
+  let text;
+  try { text = new TextDecoder("utf-8", { fatal: true }).decode(bytes); }
+  catch { text = new TextDecoder("windows-1252").decode(bytes); }
+
+  try { await loadFromCloud(); }
+  catch (error) { alert("Import impossible sans connexion : " + error.message); return; }
+  const found = readStatement(text);
+  if (!found.length) {
+    alert("Aucune opération reconnue. Choisissez le fichier CSV (pas PDF ni Excel) de N26 ou du Crédit Agricole.");
+    return;
+  }
+  const known = new Set(data.transactions.map(t => t.bankId).filter(Boolean));
+  let fresh = found.filter(t => !known.has(t.bankId));
+  // Virements : vous décidez s'il s'agit d'argent entre vos propres comptes.
+  const groups = {};
+  fresh.filter(t => t.transfer).forEach(t => {
+    const group = t.transfer.startsWith("Espaces N26") ? "Espaces N26" : t.transfer;
+    (groups[group] = groups[group] || []).push(t);
+  });
+  for (const [group, list] of Object.entries(groups)) {
+    const names = [...new Set(list.map(t => t.label))].slice(0, 5).join(", ");
+    if (confirm(list.length + " virement(s) : " + (group === "Espaces N26" ? "Espaces N26 (" + names + ")" : group) +
+      "\n\nEst-ce de l'argent déplacé entre VOS comptes ?\nOK : oui, ne pas importer\nAnnuler : non, importer")) {
+      fresh = fresh.filter(t => !list.includes(t));
+    }
+  }
+  const manual = data.transactions.filter(t => !t.bankId);
+  const alike = fresh.filter(t => {
+    const i = manual.findIndex(m => m.date === t.date && m.type === t.type && m.amount === t.amount);
+    if (i >= 0) manual.splice(i, 1);
+    return i >= 0;
+  });
+  if (alike.length && confirm(alike.length + " opération(s) ont la même date et le même montant qu'une saisie manuelle.\n\nOK : ne pas les importer\nAnnuler : les importer aussi")) {
+    fresh = fresh.filter(t => !alike.includes(t));
+  }
+  if (!fresh.length) { alert("Rien de nouveau à importer."); return; }
+  const out = fresh.filter(t => t.type === "expense").length;
+  if (!confirm("Importer " + fresh.length + " opération(s) : " + out + " dépense(s) et " +
+    (fresh.length - out) + " revenu(s) ?\n" + (found.length - fresh.length) + " ignorée(s).")) return;
+  const rows = fresh.map(t => ({ ...txRow(t), source: t.source === "ca" ? "credit_agricole" : "n26", bank_transaction_id: t.bankId }));
+  if (await save(() => db.from("transactions").insert(rows))) {
+    $("month").value = fresh.map(t => t.date).sort().pop().slice(0, 7);
+    render();
+  }
 });
 
 (async function init() {
