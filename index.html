@@ -8,8 +8,8 @@
   <title>Mon Budget à Deux</title>
 
  <link rel="manifest" href="Manifest.json">
-<link rel="stylesheet" href="Style.css">
-<style>body:has(#appContent[hidden]) .month { display: none; }</style>
+<link rel="stylesheet" href="Style.css?v=2">
+<style>.g-row{display:grid;grid-template-columns:90px 1fr;gap:10px;margin:10px 0;font-size:13px}.g-bar{height:9px;border-radius:9px;margin:2px 0;min-width:1px}.g-bar.out{background:#a63d35}.g-bar.inc{background:#18744d}h3{margin:22px 0 8px}body:has(#appContent[hidden]) .month { display: none; }</style>
 
 <style>.envelope.over{border-color:#a63d35;background:#fdf1f0}.over .bar i{background:#a63d35}.over .env-meta{color:#a63d35;font-weight:700}</style>
 </head>
@@ -168,6 +168,24 @@
   </section>
 
   <section class="panel">
+    <p class="eyebrow">TABLEAU DE BORD</p>
+    <h2>Évolution</h2>
+    <div class="two">
+      <label>Durée <select id="range"><option value="6">6 mois</option><option value="12">12 mois</option></select></label>
+      <label>Catégorie <select id="chartCat"></select></label>
+    </div>
+    <p class="hint">Opérations enregistrées uniquement, hors liste des charges fixes. Rouge : dépenses. Vert : revenus.</p>
+    <div id="evolution"></div>
+    <h3>Répartition sur la période</h3>
+    <div id="breakdown"></div>
+    <h3>Budget prévu et dépenses du mois choisi</h3>
+    <div class="table-wrap"><table>
+      <thead><tr><th>Catégorie</th><th>Prévu</th><th>Réel</th><th>Écart</th></tr></thead>
+      <tbody id="compare"></tbody>
+    </table></div>
+  </section>
+
+  <section class="panel">
     <div class="section-title">
       <div>
         <p class="eyebrow">HISTORIQUE</p>
@@ -249,7 +267,7 @@
 </dialog>
 
 <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
-<script src="App.js" defer></script>
+<script src="App.js?v=2" defer></script>
   
 </body>
 </html>

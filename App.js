@@ -106,6 +106,7 @@ function totals() {
 }
 
 function render() {
+  charts();
   const t = totals();
 
   $("incomeTotal").textContent = money(t.income);
@@ -172,6 +173,50 @@ function render() {
       </tr>
     `).join("")
     : "<tr><td colspan='5'>Aucune opération pour cette période.</td></tr>";
+}
+
+/* GRAPHIQUES */
+
+function charts() {
+  const [year, mon] = (month() || new Date().toISOString().slice(0, 7)).split("-").map(Number);
+  const months = Array.from({ length: Number($("range").value) }, (_, i) =>
+    new Date(Date.UTC(year, mon - 1 - i, 1)).toISOString().slice(0, 7)).reverse();
+  const chosen = $("chartCat").value;
+  const sum = list => list.reduce((s, t) => s + Number(t.amount), 0);
+  const period = data.transactions.filter(t => months.includes(t.date.slice(0, 7)));
+  const rows = months.map(m => {
+    const list = period.filter(t => t.date.startsWith(m));
+    return {
+      m,
+      out: sum(list.filter(t => t.type === "expense" && (!chosen || t.category === chosen))),
+      inc: chosen ? 0 : sum(list.filter(t => t.type === "income"))
+    };
+  });
+  const max = Math.max(1, ...rows.map(r => Math.max(r.out, r.inc)));
+  const bar = (value, top, cls) => `<div class="g-bar ${cls}" style="width:${value / top * 100}%"></div>`;
+
+  $("evolution").innerHTML = rows.map(r => `
+    <div class="g-row"><span>${r.m.slice(5)}/${r.m.slice(0, 4)}</span><div>
+      ${bar(r.out, max, "out")}${chosen ? "" : bar(r.inc, max, "inc")}
+      <small>Dépenses ${money(r.out)}${chosen ? "" : ` · Revenus ${money(r.inc)} · Solde ${money(r.inc - r.out)}`}</small>
+    </div></div>`).join("");
+
+  const expenses = period.filter(t => t.type === "expense");
+  const total = sum(expenses);
+  const parts = cats.map(c => [c, sum(expenses.filter(t => t.category === c))])
+    .filter(p => p[1]).sort((a, b) => b[1] - a[1]);
+  $("breakdown").innerHTML = parts.map(([c, v]) => `
+    <div class="g-row"><span>${escapeHTML(c)}</span><div>${bar(v, total, "out")}
+      <small>${money(v)} · ${Math.round(v / total * 100)} %</small></div></div>`).join("")
+    || "<p class='hint'>Aucune dépense sur la période.</p>";
+
+  $("compare").innerHTML = cats.map(c => {
+    const budget = Number(data.budgets[c] || 0);
+    const used = sum(data.transactions.filter(t => inMonth(t) && t.type === "expense" && t.category === c));
+    const gap = used - budget;
+    return `<tr><td>${escapeHTML(c)}</td><td>${money(budget)}</td><td>${money(used)}</td>
+      <td class="${gap > 0 ? "negative" : "positive"}">${gap > 0 ? "+" : ""}${money(gap)}${budget ? ` (${gap > 0 ? "+" : ""}${Math.round(gap / budget * 100)} %)` : ""}</td></tr>`;
+  }).join("");
 }
 
 /* BASE EN LIGNE : SEULE RÉFÉRENCE */
@@ -352,6 +397,10 @@ $("category").innerHTML = cats
   .join("");
 
 $("month").addEventListener("change", render);
+$("chartCat").innerHTML = '<option value="">Toutes les catégories</option>' +
+  cats.map(c => `<option>${escapeHTML(c)}</option>`).join("");
+$("range").addEventListener("change", charts);
+$("chartCat").addEventListener("change", charts);
 
 $("loginBtn").addEventListener("click", login);
 $("signupBtn").addEventListener("click", signup);
