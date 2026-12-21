@@ -176,6 +176,12 @@
     </div>
     <p class="hint">Opérations enregistrées uniquement, hors liste des charges fixes. Rouge : dépenses. Vert : revenus.</p>
     <div id="evolution"></div>
+    <h3>Vous et les couples sans enfant</h3>
+    <label>Comparer <select id="refCat"><option value="total">Dépenses totales (hors épargne)</option><option value="Courses">Courses</option></select></label>
+    <label><input type="checkbox" id="withFixed" style="width:auto"> Ajouter mes charges fixes actuelles au total</label>
+    <div id="curve"></div>
+    <p id="curveText"></p>
+    <p class="hint">Rouge : vos dépenses. Bleu pointillé : moyenne INSEE, enquête Budget de famille 2017, couples sans enfant en France, dépense annuelle divisée par 12, ajustée chaque mois avec l’indice des prix en France d’Eurostat quand il est disponible (estimation). Les remboursements de crédit n’y sont pas comptés.</p>
     <h3>Répartition sur la période</h3>
     <div id="breakdown"></div>
     <h3>Budget prévu et dépenses du mois choisi</h3>
@@ -267,7 +273,7 @@
 </dialog>
 
 <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
-<script src="App.js?v=2" defer></script>
+<script src="App.js?v=4" defer></script>
   
 </body>
 </html>

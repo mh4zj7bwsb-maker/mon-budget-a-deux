@@ -181,6 +181,7 @@ function charts() {
   const [year, mon] = (month() || new Date().toISOString().slice(0, 7)).split("-").map(Number);
   const months = Array.from({ length: Number($("range").value) }, (_, i) =>
     new Date(Date.UTC(year, mon - 1 - i, 1)).toISOString().slice(0, 7)).reverse();
+  curve(months);
   const chosen = $("chartCat").value;
   const sum = list => list.reduce((s, t) => s + Number(t.amount), 0);
   const period = data.transactions.filter(t => months.includes(t.date.slice(0, 7)));
@@ -217,6 +218,80 @@ function charts() {
     return `<tr><td>${escapeHTML(c)}</td><td>${money(budget)}</td><td>${money(used)}</td>
       <td class="${gap > 0 ? "negative" : "positive"}">${gap > 0 ? "+" : ""}${money(gap)}${budget ? ` (${gap > 0 ? "+" : ""}${Math.round(gap / budget * 100)} %)` : ""}</td></tr>`;
   }).join("");
+}
+
+// INSEE, Budget de famille 2017, couples sans enfant (tableau TF105), en euros par an.
+const INSEE = { total: 30756, Courses: 5337 };
+
+// Indice des prix en France (Eurostat, IPCH). Aucune donnée personnelle envoyée.
+const COICOP = { total: "TOTAL", Courses: "CP01" };
+let prices = null;
+
+async function loadPrices() {
+  try {
+    const answer = await fetch("https://ec.europa.eu/eurostat/api/dissemination/statistics/1.0/data/prc_hicp_minr?lang=EN&freq=M&geo=FR&coicop18=TOTAL&coicop18=CP01&sinceTimePeriod=2017-01");
+    if (!answer.ok) throw new Error(answer.status);
+    const json = await answer.json();
+    const at = (codes) => {
+      let n = 0;
+      json.id.forEach((d, i) => n = n * json.size[i] + (json.dimension[d].category.index[codes[d]] ?? 0));
+      return json.value[n];
+    };
+    const unit = Object.keys(json.dimension.unit.category.index).find(u => /^I.*25/.test(u));
+    const times = Object.keys(json.dimension.time.category.index).sort();
+    const result = {};
+    for (const [key, code] of Object.entries(COICOP)) {
+      const series = times.map(t => [t, at({ unit, coicop18: code, time: t })]).filter(p => p[1]);
+      const base = series.filter(p => p[0].startsWith("2017"));
+      if (!unit || base.length !== 12) throw new Error("indice incomplet");
+      result[key] = { series, base: base.reduce((s, p) => s + p[1], 0) / 12 };
+    }
+    prices = result;
+  } catch (error) {
+    console.error(error);
+  }
+  charts();
+}
+
+// Moyenne 2017 ajustée aux prix du mois (ou du dernier mois publié).
+function referenceFor(key, m) {
+  const amount = INSEE[key] / 12;
+  if (!prices) return amount;
+  const known = prices[key].series.filter(p => p[0] <= m).pop();
+  return known ? amount * known[1] / prices[key].base : amount;
+}
+
+function curve(months) {
+  const key = $("refCat").value;
+  const refs = months.map(m => referenceFor(key, m));
+  const reference = refs[refs.length - 1];
+  const fixed = key === "total" && $("withFixed").checked
+    ? data.fixed.reduce((s, f) => s + Number(f.amount), 0) : 0;
+  const mine = months.map(m => {
+    const list = data.transactions.filter(t => t.type === "expense" && t.date.startsWith(m) &&
+      (key === "total" ? t.category !== "Épargne" : t.category === key));
+    return list.length ? list.reduce((s, t) => s + Number(t.amount), fixed) : null;
+  });
+  const top = Math.max(...refs, ...mine.map(v => v || 0)) * 1.15;
+  const x = i => 60 + i * (520 / (months.length - 1));
+  const y = v => 210 - v / top * 190;
+  let path = "";
+  mine.forEach((v, i) => {
+    if (v !== null) path += (i && mine[i - 1] !== null ? "L" : "M") + x(i) + " " + y(v);
+  });
+  $("curve").innerHTML = `<svg viewBox="0 0 600 240" width="100%" role="img" aria-label="Courbe des dépenses">
+    ${[0, .5, 1].map(p => `<line x1="55" x2="590" y1="${y(top * p)}" y2="${y(top * p)}" stroke="#e4ebe6"/>
+      <text x="50" y="${y(top * p) + 4}" font-size="12" text-anchor="end">${Math.round(top * p)} €</text>`).join("")}
+    ${months.map((m, i) => `<text x="${x(i)}" y="232" font-size="12" text-anchor="middle">${m.slice(5)}/${m.slice(2, 4)}</text>`).join("")}
+    <path d="${refs.map((v, i) => (i ? "L" : "M") + x(i) + " " + y(v)).join("")}" fill="none" stroke="#2f6db5" stroke-width="3" stroke-dasharray="8 6"/>
+    <path d="${path}" fill="none" stroke="#a63d35" stroke-width="3"/>
+    ${mine.map((v, i) => v === null ? "" : `<circle cx="${x(i)}" cy="${y(v)}" r="5" fill="#a63d35"><title>${money(v)}</title></circle>`).join("")}
+  </svg>`;
+  const last = mine[mine.length - 1];
+  $("curveText").textContent = (prices ? "Estimation aux prix actuels (dernier indice : " + prices[key].series.at(-1)[0] + ") : " : "Prix non actualisés, moyenne 2017 : ") +
+    money(reference) + " par mois. " +
+    (last === null ? "Aucune dépense ce mois-ci." :
+      "Vous, mois choisi : " + money(last) + " (écart " + (last > reference ? "+" : "") + money(last - reference) + ").");
 }
 
 /* BASE EN LIGNE : SEULE RÉFÉRENCE */
@@ -400,6 +475,8 @@ $("month").addEventListener("change", render);
 $("chartCat").innerHTML = '<option value="">Toutes les catégories</option>' +
   cats.map(c => `<option>${escapeHTML(c)}</option>`).join("");
 $("range").addEventListener("change", charts);
+$("refCat").addEventListener("change", charts);
+$("withFixed").addEventListener("change", charts);
 $("chartCat").addEventListener("change", charts);
 
 $("loginBtn").addEventListener("click", login);
@@ -573,6 +650,7 @@ document.addEventListener("change", async event => {
 });
 
 (async function init() {
+  loadPrices();
   render();
   const { data: result, error } = await db.auth.getSession();
   if (error) { status(error.message, true); return; }
