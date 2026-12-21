@@ -164,7 +164,7 @@ function render() {
       <tr>
         <td>${escapeHTML(x.date)}</td>
         <td>${escapeHTML(x.label)}</td>
-        <td>${escapeHTML(x.category)}</td>
+        <td><select data-cat="${escapeHTML(x.id)}">${cats.map(c => `<option ${c === x.category ? "selected" : ""}>${escapeHTML(c)}</option>`).join("")}</select></td>
         <td class="${x.type === "income" ? "positive" : "negative"}">
           ${x.type === "income" ? "+" : "−"}${money(x.amount)}
         </td>
@@ -474,6 +474,54 @@ $("export").onclick = () => {
 };
 
 /* INITIALISATION */
+
+/* CLASSEMENT AUTOMATIQUE */
+
+// Mots reconnus (sans accents). Modifiables ici.
+const rules = {
+  Courses: "carrefour|leclerc|lidl|intermarche|auchan|aldi|super u|hyper u|monoprix|casino|boulangerie",
+  Voiture: "totalenergies|total access|shell|esso|essence|gazole|carburant|peage|parking|garage|controle technique",
+  Logement: "edf|engie|loyer|veolia|saur|electricite|credit immobilier",
+  "Téléphone & abonnements": "orange|sfr|bouygues|sosh|free mobile|netflix|spotify|deezer|canal",
+  Santé: "pharmacie|medecin|docteur|dentiste|opticien|mutuelle|laboratoire",
+  Loisirs: "restaurant|cinema|mcdonald|mcdo|burger king|kfc|pizza|fnac|cultura",
+  Vêtements: "kiabi|zara|h m|jules|celio|gemo|vetements|chaussures",
+  Épargne: "livret|epargne"
+};
+
+const clean = text => " " + String(text).toLowerCase().normalize("NFD")
+  .replace(/[\u0300-\u036f]/g, "").replace(/[^a-z]+/g, " ").trim() + " ";
+
+// Vos choix passés d'abord, les mots reconnus ensuite.
+function guess(label) {
+  const wanted = clean(label);
+  if (wanted.trim().length < 3) return null;
+  const past = data.transactions
+    .filter(t => t.type === "expense" && clean(t.label).trim().length >= 3)
+    .sort((a, b) => b.date.localeCompare(a.date));
+  const known = past.find(t => clean(t.label) === wanted)
+    || past.find(t => wanted.includes(clean(t.label)));
+  if (known) return known.category;
+  return Object.keys(rules).find(c =>
+    rules[c].split("|").some(word => wanted.includes(" " + word + " "))) || null;
+}
+
+let chosenByHand = false;
+
+$("label").addEventListener("input", () => {
+  if (!chosenByHand) $("category").value = guess($("label").value) || "Autres";
+});
+$("category").addEventListener("change", () => chosenByHand = true);
+$("transactionForm").addEventListener("reset", () => chosenByHand = false);
+
+// Correction d'une catégorie dans l'historique.
+document.addEventListener("change", async event => {
+  const id = event.target.dataset.cat;
+  if (!id) return;
+  const category = event.target.value;
+  if (!await save(() => db.from("transactions").update({ category })
+    .eq("id", id).eq("user_id", currentUser.id))) render();
+});
 
 (async function init() {
   render();
