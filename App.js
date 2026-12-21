@@ -43,59 +43,22 @@ const money = n =>
     currency: "EUR"
   }).format(Number(n) || 0);
 
-const storageKey = "budgetDeuxV1";
-
-let data = JSON.parse(
-  localStorage.getItem(storageKey) || "null"
-) || {
-  budgets: defaults,
-  fixed: [],
-  transactions: []
-};
-
+const storageKey = "budgetDeuxV1"; // anciennes données restées sur l'appareil
+const empty = () => ({ budgets: { ...defaults }, fixed: [], transactions: [] });
+let data = empty();
 let currentUser = null;
-let syncQueue = Promise.resolve();
 
 const $ = id => document.getElementById(id);
 
 function status(message, error = false) {
   ["syncStatus", "authSyncStatus"].forEach(id => {
-    const element = $(id);
-    if (element) {
-      element.textContent = message;
-      element.classList.toggle("error", error);
-    }
+    const el = $(id);
+    if (el) { el.textContent = message; el.classList.toggle("error", error); }
   });
-}
-
-function saveLocal() {
-  localStorage.setItem(storageKey, JSON.stringify(data));
 }
 
 function newId() {
   return crypto.randomUUID();
-}
-
-function validId(id) {
-  return typeof id === "string" &&
-    /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(id);
-}
-
-function normalizeData() {
-  data.budgets = {
-    ...defaults,
-    ...(data.budgets || {})
-  };
-
-  data.fixed = (data.fixed || []).map(item => ({
-    ...item,
-    id: validId(item.id) ? item.id : newId()
-  }));
-
-  data.transactions = (data.transactions || []).map(item => ({
-    ...item,
-    id: validId(item.id) ? item.id : newId()
-  }));
 }
 
 function escapeHTML(value) {
@@ -212,164 +175,95 @@ function render() {
     : "<tr><td colspan='5'>Aucune opération pour cette période.</td></tr>";
 }
 
-/* SYNCHRONISATION SÉCURISÉE */
+/* BASE EN LIGNE : SEULE RÉFÉRENCE */
 
-function syncToCloud() {
-  if (!currentUser) return Promise.resolve();
-
-  syncQueue = syncQueue.then(async () => {
-    if (!currentUser) return;
-
-    const userId = currentUser.id;
-
-    status("Synchronisation en cours…");
-
-    try {
-      // Synchronisation des enveloppes
-      for (const category of cats) {
-        const { error } = await db
-          .from("budget_envelopes")
-          .upsert({
-            user_id: userId,
-            category,
-            monthly_limit: Number(data.budgets[category] || 0)
-          }, {
-            onConflict: "user_id,category"
-          });
-
-        if (error) throw error;
-      }
-
-      // Synchronisation des charges fixes
-      if (data.fixed.length) {
-        const fixedRows = data.fixed.map(item => ({
-          id: item.id,
-          user_id: userId,
-          label: item.name,
-          monthly_amount: Number(item.amount)
-        }));
-
-        const { error } = await db
-          .from("fixed_charges")
-          .upsert(fixedRows);
-
-        if (error) throw error;
-      }
-
-      // Synchronisation des transactions
-      if (data.transactions.length) {
-        const transactionRows = data.transactions.map(item => ({
-          id: item.id,
-          user_id: userId,
-          label: item.label,
-          amount: Number(item.amount),
-          transaction_type: item.type,
-          category: item.category,
-          transaction_date: item.date,
-          source: "manual"
-        }));
-
-        const { error } = await db
-          .from("transactions")
-          .upsert(transactionRows);
-
-        if (error) throw error;
-      }
-
-      status("Données synchronisées ✓");
-
-    } catch (error) {
-      console.error(error);
-      status("Erreur de synchronisation : " + error.message, true);
-    }
-  });
-
-  return syncQueue;
-}
-
-/* SUPPRESSION INDIVIDUELLE DANS LE CLOUD */
-
-async function deleteCloudRow(table, id) {
-  if (!currentUser) return;
-
-  const { error } = await db
-    .from(table)
-    .delete()
-    .eq("id", id)
-    .eq("user_id", currentUser.id);
-
-  if (error) {
-    console.error(error);
-    status("Erreur de suppression : " + error.message, true);
+async function readAll(table) {
+  const rows = [];
+  for (let from = 0; ; from += 1000) {
+    const { data: page, error } = await db.from(table).select("*")
+      .eq("user_id", currentUser.id).order("id").range(from, from + 999);
+    if (error) throw error;
+    rows.push(...page);
+    if (page.length < 1000) return rows;
   }
 }
-
-/* CHARGEMENT DES DONNÉES */
 
 async function loadFromCloud() {
-  status("Chargement des données…");
+  const user = currentUser;
+  if (!user) return;
+  const [budgets, fixed, transactions] = await Promise.all(
+    ["budget_envelopes", "fixed_charges", "transactions"].map(readAll));
+  if (currentUser?.id !== user.id) return;
 
-  const userId = currentUser.id;
-
-  const [budgets, fixed, transactions] = await Promise.all([
-    db
-      .from("budget_envelopes")
-      .select("*")
-      .eq("user_id", userId),
-
-    db
-      .from("fixed_charges")
-      .select("*")
-      .eq("user_id", userId),
-
-    db
-      .from("transactions")
-      .select("*")
-      .eq("user_id", userId)
-  ]);
-
-  if (budgets.error) throw budgets.error;
-  if (fixed.error) throw fixed.error;
-  if (transactions.error) throw transactions.error;
-
-  const cloudHasData =
-    budgets.data.length ||
-    fixed.data.length ||
-    transactions.data.length;
-
-  if (cloudHasData) {
-    data.budgets = { ...defaults };
-
-    budgets.data.forEach(item => {
-      data.budgets[item.category] = Number(item.monthly_limit);
-    });
-
-    data.fixed = fixed.data.map(item => ({
-      id: item.id,
-      name: item.label,
-      amount: Number(item.monthly_amount)
-    }));
-
-    data.transactions = transactions.data.map(item => ({
-      id: item.id,
-      label: item.label,
-      amount: Number(item.amount),
-      type: item.transaction_type,
-      category: item.category,
-      date: item.transaction_date
-    }));
-
-  } else {
-    // Premier chargement : transfert des données locales
-    normalizeData();
-    saveLocal();
-    await syncToCloud();
-  }
-
-  saveLocal();
+  data = empty();
+  budgets.forEach(b => data.budgets[b.category] = Number(b.monthly_limit));
+  data.fixed = fixed.map(f => ({ id: f.id, name: f.label, amount: Number(f.monthly_amount) }));
+  data.transactions = transactions.map(t => ({
+    id: t.id, label: t.label, amount: Number(t.amount),
+    type: t.transaction_type, category: t.category, date: t.transaction_date
+  }));
   render();
+  status("Données à jour ✓");
+}
 
-  status("Données chargées ✓");
+// Enregistre en ligne, puis relit la base. Rien n'est affiché comme enregistré avant.
+async function save(request) {
+  if (!currentUser) return false;
+  status("Enregistrement…");
+  try {
+    const { error } = await request();
+    if (error) throw error;
+  } catch (error) {
+    console.error(error);
+    status("NON ENREGISTRÉ : " + error.message, true);
+    alert("Non enregistré. Vérifiez la connexion internet puis réessayez.\n" + error.message);
+    return false;
+  }
+  try {
+    await loadFromCloud();
+    status("Données synchronisées ✓");
+  } catch (error) {
+    status("Enregistré, mais affichage non actualisé. Rechargez la page.", true);
+  }
+  return true;
+}
+
+const txRow = t => ({
+  id: t.id, user_id: currentUser.id, label: t.label, amount: Number(t.amount),
+  transaction_type: t.type, category: t.category, transaction_date: t.date, source: "manual"
+});
+const fixedRow = f => ({
+  id: f.id, user_id: currentUser.id, label: f.name, monthly_amount: Number(f.amount)
+});
+
+function localLeftovers() {
+  try {
+    const old = JSON.parse(localStorage.getItem(storageKey) || "null");
+    if (!old) return null;
+    const missing = (list, cloud) => (list || []).filter(x => !cloud.some(c => c.id === x.id));
+    return {
+      transactions: missing(old.transactions, data.transactions),
+      fixed: missing(old.fixed, data.fixed)
+    };
+  } catch { return null; }
+}
+
+// Lignes présentes seulement sur l'appareil : envoi uniquement avec accord.
+async function offerLeftovers() {
+  const left = localLeftovers();
+  if (!left) return;
+  const count = left.transactions.length + left.fixed.length;
+  if (count) {
+    const names = [...left.transactions.map(t => t.label), ...left.fixed.map(f => f.name)];
+    if (!confirm(count + " ligne(s) présente(s) seulement sur cet appareil : " +
+      names.slice(0, 8).join(", ") + "\n\nLes ajouter au compte " + currentUser.email +
+      " ?\n(Annuler si elles ont été supprimées ou viennent d'un autre compte.)")) return;
+    for (const [table, rows] of [["transactions", left.transactions.map(txRow)],
+                                 ["fixed_charges", left.fixed.map(fixedRow)]]) {
+      if (rows.length && !await save(() => db.from(table).upsert(rows))) return;
+    }
+  }
+  localStorage.removeItem(storageKey);
 }
 
 /* CONNEXION */
@@ -434,13 +328,15 @@ async function signup() {
 
 async function startApp(session) {
   currentUser = session.user;
-
+  data = empty();
+  render();
   $("authPanel").hidden = true;
   $("appContent").hidden = false;
   $("signedInAs").textContent = currentUser.email;
-
+  status("Chargement des données…");
   try {
     await loadFromCloud();
+    await offerLeftovers();
   } catch (error) {
     console.error(error);
     status("Erreur de chargement : " + error.message, true);
@@ -463,124 +359,86 @@ $("signupBtn").addEventListener("click", signup);
 
 $("logoutBtn").addEventListener("click", async () => {
   await db.auth.signOut();
-
   currentUser = null;
-
+  data = empty();
+  render();
+  $("password").value = "";
+  $("transactionForm").reset();
   $("appContent").hidden = true;
   $("authPanel").hidden = false;
-
   status("Déconnecté.");
 });
 
-/* AJOUT D'UNE OPÉRATION */
+// Empêche un double envoi pendant l'enregistrement.
+async function once(button, action) {
+  if (button.disabled) return;
+  button.disabled = true;
+  try { await action(); } finally { button.disabled = false; }
+}
 
-$("transactionForm").addEventListener("submit", async event => {
+$("transactionForm").addEventListener("submit", event => {
   event.preventDefault();
-
-  data.transactions.push({
-    id: newId(),
-    label: $("label").value,
-    amount: Number($("amount").value),
-    type: $("type").value,
-    category: $("category").value,
-    date: $("date").value
+  once(event.target.querySelector("[type=submit]"), async () => {
+    const row = txRow({
+      id: newId(), label: $("label").value, amount: $("amount").value,
+      type: $("type").value, category: $("category").value, date: $("date").value
+    });
+    if (await save(() => db.from("transactions").insert(row))) {
+      event.target.reset();
+      $("date").value = new Date().toISOString().slice(0, 10);
+    }
   });
-
-  event.target.reset();
-  $("date").value = new Date().toISOString().slice(0, 10);
-
-  saveLocal();
-  render();
-
-  await syncToCloud();
 });
 
-/* MODIFICATION DES ENVELOPPES */
-
 $("editBudget").onclick = () => {
-  $("budgetFields").innerHTML = cats.map(category => `
-    <label>
-      ${escapeHTML(category)}
-      <input
-        type="number"
-        min="0"
-        step="1"
-        data-budget="${escapeHTML(category)}"
-        value="${Number(data.budgets[category] || 0)}"
-      >
-    </label>
-  `).join("");
-
+  $("budgetFields").innerHTML = cats.map(c => `
+    <label>${escapeHTML(c)}
+      <input type="number" min="0" step="1" data-budget="${escapeHTML(c)}"
+        value="${Number(data.budgets[c] || 0)}">
+    </label>`).join("");
   $("budgetDialog").showModal();
 };
 
-$("saveBudgets").onclick = async event => {
+$("saveBudgets").onclick = event => {
   event.preventDefault();
-
-  document.querySelectorAll("[data-budget]").forEach(input => {
-    data.budgets[input.dataset.budget] = Number(input.value);
+  // Seuls les montants modifiés sont envoyés.
+  const rows = [...document.querySelectorAll("[data-budget]")]
+    .filter(i => Number(i.value) !== Number(i.defaultValue))
+    .map(i => ({ user_id: currentUser.id, category: i.dataset.budget, monthly_limit: Number(i.value) }));
+  once(event.target, async () => {
+    if (!rows.length || await save(() => db.from("budget_envelopes")
+      .upsert(rows, { onConflict: "user_id,category" }))) $("budgetDialog").close();
   });
-
-  $("budgetDialog").close();
-
-  saveLocal();
-  render();
-
-  await syncToCloud();
 };
 
-/* CHARGES FIXES */
+$("addFixed").onclick = () => $("fixedDialog").showModal();
 
-$("addFixed").onclick = () => {
-  $("fixedDialog").showModal();
-};
-
-$("saveFixed").onclick = async event => {
+$("saveFixed").onclick = event => {
   event.preventDefault();
-
-  data.fixed.push({
-    id: newId(),
-    name: $("fixedName").value,
-    amount: Number($("fixedAmount").value)
+  if (!$("fixedForm").reportValidity()) return;
+  once(event.target, async () => {
+    const row = fixedRow({ id: newId(), name: $("fixedName").value, amount: $("fixedAmount").value });
+    if (await save(() => db.from("fixed_charges").insert(row))) {
+      $("fixedDialog").close();
+      $("fixedForm").reset();
+    }
   });
-
-  $("fixedDialog").close();
-  $("fixedForm").reset();
-
-  saveLocal();
-  render();
-
-  await syncToCloud();
 };
 
-/* SUPPRESSION */
+document.addEventListener("click", event => {
+  const { delFixed, delTx } = event.target.dataset;
+  const table = delTx ? "transactions" : "fixed_charges";
+  const item = delTx ? data.transactions.find(t => t.id === delTx)
+    : delFixed !== undefined ? data.fixed[Number(delFixed)] : null;
+  if (!item || !confirm("Supprimer « " + (item.label || item.name) + " » ?")) return;
+  once(event.target, () => save(() =>
+    db.from(table).delete().eq("id", item.id).eq("user_id", currentUser.id)));
+});
 
-document.addEventListener("click", async event => {
-  if (event.target.dataset.delFixed !== undefined) {
-    const index = Number(event.target.dataset.delFixed);
-    const item = data.fixed[index];
-
-    if (!item) return;
-
-    data.fixed.splice(index, 1);
-
-    saveLocal();
-    render();
-
-    await deleteCloudRow("fixed_charges", item.id);
-  }
-
-  if (event.target.dataset.delTx) {
-    const id = event.target.dataset.delTx;
-
-    data.transactions = data.transactions.filter(
-      item => item.id !== id
-    );
-
-    saveLocal();
-    render();
-
-    await deleteCloudRow("transactions", id);
+// Relit la base quand on revient sur l'application.
+document.addEventListener("visibilitychange", () => {
+  if (!document.hidden && currentUser) {
+    loadFromCloud().catch(e => status("Actualisation impossible : " + e.message, true));
   }
 });
 
@@ -619,23 +477,9 @@ $("export").onclick = () => {
 /* INITIALISATION */
 
 (async function init() {
-  normalizeData();
-  saveLocal();
   render();
-
-  const { data: result, error } =
-    await db.auth.getSession();
-
-  if (error) {
-    status(error.message, true);
-    return;
-  }
-
-  if (result.session) {
-    await startApp(result.session);
-  } else {
-    $("authPanel").hidden = false;
-    $("appContent").hidden = true;
-    status("Connecte-toi ou crée le compte du foyer.");
-  }
+  const { data: result, error } = await db.auth.getSession();
+  if (error) { status(error.message, true); return; }
+  if (result.session) await startApp(result.session);
+  else status("Connecte-toi ou crée le compte du foyer.");
 })();
