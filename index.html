@@ -11,6 +11,7 @@
 <link rel="stylesheet" href="Style.css">
 <style>body:has(#appContent[hidden]) .month { display: none; }</style>
 
+<style>.envelope.over{border-color:#a63d35;background:#fdf1f0}.over .bar i{background:#a63d35}.over .env-meta{color:#a63d35;font-weight:700}</style>
 </head>
 
 <body>
@@ -170,7 +171,7 @@
     <div class="section-title">
       <div>
         <p class="eyebrow">HISTORIQUE</p>
-        <h2>Dernières opérations</h2>
+        <h2>Opérations du mois</h2>
       </div>
 
       <button id="export">Exporter CSV</button>
@@ -220,7 +221,7 @@
     <div id="budgetFields"></div>
 
     <menu>
-      <button value="cancel">Annuler</button>
+      <button value="cancel" formnovalidate>Annuler</button>
       <button class="primary" id="saveBudgets" value="default">Enregistrer</button>
     </menu>
   </form>
@@ -241,7 +242,7 @@
     </label>
 
     <menu>
-      <button value="cancel">Annuler</button>
+      <button value="cancel" formnovalidate>Annuler</button>
       <button class="primary" id="saveFixed" value="default">Ajouter</button>
     </menu>
   </form>

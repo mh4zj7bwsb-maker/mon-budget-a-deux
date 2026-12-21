@@ -128,13 +128,13 @@ function render() {
       : 0;
 
     return `
-      <div class="envelope">
+      <div class="envelope ${used > budget ? "over" : ""}">
         <div class="env-head">
           <span>${escapeHTML(category)}</span>
           <span>${money(budget)}</span>
         </div>
         <div class="env-meta">
-          ${money(used)} dépensés · ${money(budget - used)} restants
+          ${money(used)} dépensés · ${used > budget ? "⚠️ dépassé de " + money(used - budget) : money(budget - used) + " restants"}
         </div>
         <div class="bar">
           <i style="width:${percent}%"></i>
@@ -157,8 +157,7 @@ function render() {
 
   const rows = data.transactions
     .filter(inMonth)
-    .sort((a, b) => b.date.localeCompare(a.date))
-    .slice(0, 30);
+    .sort((a, b) => b.date.localeCompare(a.date));
 
   $("transactions").innerHTML = rows.length
     ? rows.map(x => `
