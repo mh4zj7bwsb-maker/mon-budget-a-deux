@@ -87,6 +87,24 @@ function inMonth(transaction) {
   return String(transaction.date).startsWith(month());
 }
 
+// Une charge fixe est "prélevée" si une dépense du mois, dans la même enveloppe,
+// a un montant proche (20 %) ou un mot en commun avec son nom : on ne la compte alors qu'une fois.
+function fixedStatus() {
+  const current = month() >= new Date().toISOString().slice(0, 7);
+  const free = data.transactions.filter(t => inMonth(t) && t.type === "expense")
+    .map(t => ({ t, words: clean(t.label).split(" ").filter(w => w.length >= 4) }));
+  return data.fixed.map(f => {
+    if (!current) return { f, paid: true };
+    const words = clean(f.name).split(" ").filter(w => w.length >= 4);
+    const near = free.filter(x => x.t.category === f.category &&
+      (Math.abs(x.t.amount - f.amount) <= f.amount * 0.2 || words.some(w => x.words.includes(w))))
+      .sort((p, q) => Math.abs(p.t.amount - f.amount) - Math.abs(q.t.amount - f.amount));
+    if (!near.length) return { f, paid: false };
+    free.splice(free.indexOf(near[0]), 1);
+    return { f, paid: true };
+  });
+}
+
 function totals() {
   const transactions = data.transactions.filter(inMonth);
 
@@ -102,17 +120,23 @@ function totals() {
     (sum, f) => sum + Number(f.amount), 0
   );
 
+  const pending = fixedStatus().filter(s => !s.paid);
+  const toPay = pending.reduce((sum, s) => sum + s.f.amount, 0);
+
   return {
     income,
     spent,
     fixed,
-    remaining: income - spent
+    toPay,
+    pending,
+    remaining: income - spent - toPay
   };
 }
 
 function render() {
   charts();
   const t = totals();
+  const status = fixedStatus();
 
   $("incomeTotal").textContent = money(t.income);
   $("fixedTotal").textContent = money(t.fixed);
@@ -120,7 +144,7 @@ function render() {
   $("remaining").textContent = money(t.remaining);
 
   $("envelopes").innerHTML = cats.map(category => {
-    const used = data.transactions
+    const real = data.transactions
       .filter(x =>
         inMonth(x) &&
         x.type === "expense" &&
@@ -129,12 +153,12 @@ function render() {
       .reduce((sum, x) => sum + Number(x.amount), 0);
 
     const budget = Number(data.budgets[category] || 0);
+    const planned = t.pending.filter(s => s.f.category === category)
+      .reduce((sum, s) => sum + s.f.amount, 0);
+    const used = real + planned;
     const percent = budget
       ? Math.min(100, used / budget * 100)
       : 0;
-
-    const planned = data.fixed.filter(f => f.category === category)
-      .reduce((sum, f) => sum + f.amount, 0);
 
     return `
       <div class="envelope ${used > budget ? "over" : ""}">
@@ -143,7 +167,7 @@ function render() {
           <span>${money(budget)}</span>
         </div>
         <div class="env-meta">
-          ${money(used)} dépensés · ${used > budget ? "⚠️ dépassé de " + money(used - budget) : money(budget - used) + " restants"}${planned ? "<br>dont charges fixes prévues : " + money(planned) : ""}
+          ${money(used)} dépensés · ${used > budget ? "⚠️ dépassé de " + money(used - budget) : money(budget - used) + " restants"}${planned ? "<br>dont charges fixes à prélever : " + money(planned) : ""}
         </div>
         <div class="bar">
           <i style="width:${percent}%"></i>
@@ -159,7 +183,7 @@ function render() {
     return `<h3>${escapeHTML(category)} · ${money(list.reduce((s, f) => s + f.amount, 0))}</h3>` +
       list.map(f => `
       <div class="fixed-row">
-        <span>${escapeHTML(f.name)}</span>
+        <span>${status[f.index].paid ? "✓" : "⏳"} ${escapeHTML(f.name)}</span>
         <select data-fixed-cat="${escapeHTML(f.id)}">${options(f.category)}</select>
         <strong>${money(f.amount)} <button data-del-fixed="${f.index}">×</button></strong>
       </div>`).join("");
