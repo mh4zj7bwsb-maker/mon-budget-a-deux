@@ -65,7 +65,7 @@
     <article class="hero">
       <span>Reste disponible estimé</span>
       <strong id="remaining">—</strong>
-      <small>Revenus − charges fixes − dépenses enregistrées</small>
+      <small>Revenus − dépenses enregistrées</small>
     </article>
 
     <article>
@@ -158,6 +158,7 @@
         <button id="addFixed">Ajouter</button>
       </div>
 
+      <p class="hint">Prévisions : non soustraites du reste disponible. Elles comptent quand le prélèvement figure dans les opérations.</p>
       <div id="fixedList"></div>
 
       <p class="hint">
@@ -178,7 +179,6 @@
     <div id="evolution"></div>
     <h3>Vous et les couples sans enfant</h3>
     <label>Comparer <select id="refCat"><option value="total">Dépenses totales (hors épargne)</option><option value="Courses">Courses</option></select></label>
-    <label><input type="checkbox" id="withFixed" style="width:auto"> Ajouter mes charges fixes actuelles au total</label>
     <div id="curve"></div>
     <p id="curveText"></p>
     <p class="hint">Rouge : vos dépenses. Bleu pointillé : moyenne INSEE, enquête Budget de famille 2017, couples sans enfant en France, dépense annuelle divisée par 12, ajustée chaque mois avec l’indice des prix en France d’Eurostat quand il est disponible (estimation). Les remboursements de crédit n’y sont pas comptés.</p>
@@ -266,6 +266,7 @@
       Montant mensuel (€)
       <input id="fixedAmount" type="number" min="0" step="0.01" required>
     </label>
+    <label>Enveloppe <select id="fixedCat"></select></label>
 
     <menu>
       <button value="cancel" formnovalidate>Annuler</button>
@@ -275,7 +276,7 @@
 </dialog>
 
 <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
-<script src="App.js?v=6" defer></script>
+<script src="App.js?v=7" defer></script>
   
 </body>
 </html>

@@ -102,7 +102,7 @@ function totals() {
     income,
     spent,
     fixed,
-    remaining: income - fixed - spent
+    remaining: income - spent
   };
 }
 
@@ -129,6 +129,9 @@ function render() {
       ? Math.min(100, used / budget * 100)
       : 0;
 
+    const planned = data.fixed.filter(f => f.category === category)
+      .reduce((sum, f) => sum + f.amount, 0);
+
     return `
       <div class="envelope ${used > budget ? "over" : ""}">
         <div class="env-head">
@@ -136,7 +139,7 @@ function render() {
           <span>${money(budget)}</span>
         </div>
         <div class="env-meta">
-          ${money(used)} dépensés · ${used > budget ? "⚠️ dépassé de " + money(used - budget) : money(budget - used) + " restants"}
+          ${money(used)} dépensés · ${used > budget ? "⚠️ dépassé de " + money(used - budget) : money(budget - used) + " restants"}${planned ? "<br>dont charges fixes prévues : " + money(planned) : ""}
         </div>
         <div class="bar">
           <i style="width:${percent}%"></i>
@@ -145,17 +148,18 @@ function render() {
     `;
   }).join("");
 
-  $("fixedList").innerHTML = data.fixed.length
-    ? data.fixed.map((f, index) => `
+  const options = chosen => cats.map(c => `<option ${c === chosen ? "selected" : ""}>${escapeHTML(c)}</option>`).join("");
+  $("fixedList").innerHTML = cats.map(category => {
+    const list = data.fixed.map((f, index) => ({ ...f, index })).filter(f => f.category === category);
+    if (!list.length) return "";
+    return `<h3>${escapeHTML(category)} · ${money(list.reduce((s, f) => s + f.amount, 0))}</h3>` +
+      list.map(f => `
       <div class="fixed-row">
         <span>${escapeHTML(f.name)}</span>
-        <strong>
-          ${money(f.amount)}
-          <button data-del-fixed="${index}">×</button>
-        </strong>
-      </div>
-    `).join("")
-    : "<p class='hint'>Aucune charge fixe ajoutée.</p>";
+        <select data-fixed-cat="${escapeHTML(f.id)}">${options(f.category)}</select>
+        <strong>${money(f.amount)} <button data-del-fixed="${f.index}">×</button></strong>
+      </div>`).join("");
+  }).join("") || "<p class='hint'>Aucune charge fixe ajoutée.</p>";
 
   const rows = data.transactions
     .filter(inMonth)
@@ -266,12 +270,10 @@ function curve(months) {
   const key = $("refCat").value;
   const refs = months.map(m => referenceFor(key, m));
   const reference = refs[refs.length - 1];
-  const fixed = key === "total" && $("withFixed").checked
-    ? data.fixed.reduce((s, f) => s + Number(f.amount), 0) : 0;
   const mine = months.map(m => {
     const list = data.transactions.filter(t => t.type === "expense" && t.date.startsWith(m) &&
       (key === "total" ? t.category !== "Épargne" : t.category === key));
-    return list.length ? list.reduce((s, t) => s + Number(t.amount), fixed) : null;
+    return list.length ? list.reduce((s, t) => s + Number(t.amount), 0) : null;
   });
   const top = Math.max(...refs, ...mine.map(v => v || 0)) * 1.15;
   const x = i => 60 + i * (520 / (months.length - 1));
@@ -317,7 +319,7 @@ async function loadFromCloud() {
 
   data = empty();
   budgets.forEach(b => data.budgets[b.category] = Number(b.monthly_limit));
-  data.fixed = fixed.map(f => ({ id: f.id, name: f.label, amount: Number(f.monthly_amount) }));
+  data.fixed = fixed.map(f => ({ id: f.id, name: f.label, amount: Number(f.monthly_amount), category: f.category || "Autres" }));
   data.transactions = transactions.map(t => ({
     id: t.id, label: t.label, amount: Number(t.amount),
     type: t.transaction_type, category: t.category, date: t.transaction_date, bankId: t.bank_transaction_id
@@ -353,7 +355,8 @@ const txRow = t => ({
   transaction_type: t.type, category: t.category, transaction_date: t.date, source: "manual"
 });
 const fixedRow = f => ({
-  id: f.id, user_id: currentUser.id, label: f.name, monthly_amount: Number(f.amount)
+  id: f.id, user_id: currentUser.id, label: f.name, monthly_amount: Number(f.amount),
+  category: f.category || "Autres"
 });
 
 function localLeftovers() {
@@ -477,7 +480,6 @@ $("chartCat").innerHTML = '<option value="">Toutes les catégories</option>' +
   cats.map(c => `<option>${escapeHTML(c)}</option>`).join("");
 $("range").addEventListener("change", charts);
 $("refCat").addEventListener("change", charts);
-$("withFixed").addEventListener("change", charts);
 $("chartCat").addEventListener("change", charts);
 
 $("loginBtn").addEventListener("click", login);
@@ -543,7 +545,7 @@ $("saveFixed").onclick = event => {
   event.preventDefault();
   if (!$("fixedForm").reportValidity()) return;
   once(event.target, async () => {
-    const row = fixedRow({ id: newId(), name: $("fixedName").value, amount: $("fixedAmount").value });
+    const row = fixedRow({ id: newId(), name: $("fixedName").value, amount: $("fixedAmount").value, category: $("fixedCat").value });
     if (await save(() => db.from("fixed_charges").insert(row))) {
       $("fixedDialog").close();
       $("fixedForm").reset();
@@ -640,6 +642,16 @@ $("label").addEventListener("input", () => {
 });
 $("category").addEventListener("change", () => chosenByHand = true);
 $("transactionForm").addEventListener("reset", () => chosenByHand = false);
+
+document.addEventListener("change", async event => {
+  const id = event.target.dataset.fixedCat;
+  if (!id) return;
+  const category = event.target.value;
+  if (!await save(() => db.from("fixed_charges").update({ category })
+    .eq("id", id).eq("user_id", currentUser.id))) render();
+});
+
+$("fixedCat").innerHTML = cats.map(c => `<option>${escapeHTML(c)}</option>`).join("");
 
 // Correction d'une catégorie dans l'historique.
 document.addEventListener("change", async event => {
