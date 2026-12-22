@@ -1,6 +1,8 @@
 
 const cats = [
   "Logement",
+  "Eau & électricité",
+  "Impôts",
   "Courses",
   "Voiture",
   "Santé",
@@ -14,6 +16,8 @@ const cats = [
 
 const defaults = {
   Logement: 250,
+  "Eau & électricité": 0,
+  Impôts: 0,
   Courses: 500,
   Voiture: 180,
   Santé: 60,
@@ -610,7 +614,9 @@ $("export").onclick = () => {
 const rules = {
   Courses: "carrefour|leclerc|intermar|biocoop|lidl|intermarche|auchan|aldi|super u|hyper u|monoprix|casino|boulangerie",
   Voiture: "totalenergies|total access|shell|esso|essence|gazole|carburant|peage|parking|garage|controle technique",
-  Logement: "edf|engie|loyer|veolia|saur|electricite|credit immobilier",
+  Logement: "loyer|credit immobilier|assurance habitation",
+  "Eau & électricité": "edf|engie|veolia|saur|electricite|eau|total energies gaz|gaz",
+  Impôts: "ddfip|dgfip|direction generale|impot|taxe fonciere|taxe habitation|tresor public",
   "Téléphone & abonnements": "orange|sfr|bouygues|sosh|free mobile|netflix|spotify|deezer|canal",
   Santé: "pharmacie|medecin|docteur|dentiste|opticien|mutuelle|laboratoire",
   Loisirs: "steam|restaurant|cinema|mcdonald|mcdo|burger king|kfc|pizza|fnac|cultura",
