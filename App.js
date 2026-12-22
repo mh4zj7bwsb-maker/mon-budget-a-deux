@@ -135,6 +135,7 @@ function totals() {
 
 function render() {
   charts();
+  insights();
   const t = totals();
   const status = fixedStatus();
 
@@ -206,6 +207,72 @@ function render() {
       </tr>
     `).join("")
     : "<tr><td colspan='5'>Aucune opération pour cette période.</td></tr>";
+}
+
+/* ASSISTANT D'ANALYSE */
+
+const shiftMonth = (m, n) => {
+  const [y, mo] = m.split("-").map(Number);
+  return new Date(Date.UTC(y, mo - 1 + n, 1)).toISOString().slice(0, 7);
+};
+const noise = "paiement par carte prelevement virement instantane emis recu retrait distributeur sepa".split(" ");
+
+function insights() {
+  const m = month();
+  if (!m) return;
+  const spent = (list, cat) => list.filter(t => t.type === "expense" && (!cat || t.category === cat))
+    .reduce((s, t) => s + Number(t.amount), 0);
+  const inM = x => data.transactions.filter(t => t.date.startsWith(x));
+  const before = [1, 2, 3].map(i => shiftMonth(m, -i)).filter(x => inM(x).length);
+  const notes = [];
+
+  if (before.length >= 2) {
+    cats.filter(c => c !== "Épargne" && c !== "À vérifier").forEach(c => {
+      const now = spent(inM(m), c);
+      const avg = before.reduce((s, x) => s + spent(inM(x), c), 0) / before.length;
+      if (avg > 0 && now - avg >= 20 && now > avg * 1.2) {
+        notes.push(`📈 ${c} : ${money(now)} ce mois-ci, soit ${Math.round((now / avg - 1) * 100)} % de plus que la moyenne des ${before.length} mois précédents (${money(avg)}).`);
+      }
+    });
+  }
+
+  const six = [0, 1, 2, 3, 4, 5].map(i => shiftMonth(m, -i)).filter(x => inM(x).length);
+  cats.forEach(c => {
+    const budget = Number(data.budgets[c] || 0);
+    const over = six.filter(x => budget && spent(inM(x), c) > budget).length;
+    if (over >= 3) notes.push(`⚠️ ${c} : budget dépassé ${over} mois sur les ${six.length} derniers.`);
+  });
+
+  const groups = {};
+  six.forEach(x => inM(x).filter(t => t.type === "expense").forEach(t => {
+    const words = clean(t.label).split(" ").filter(w => w.length >= 3 && !noise.includes(w));
+    if (words.length < 1) return;
+    const key = words.slice(0, 3).join(" ");
+    (groups[key] = groups[key] || []).push({ month: x, amount: Number(t.amount), label: t.label });
+  }));
+  const recurring = Object.values(groups).filter(g => {
+    const months = new Set(g.map(i => i.month));
+    const amounts = g.map(i => i.amount);
+    return months.size >= 3 && Math.max(...amounts) <= Math.min(...amounts) * 1.15;
+  });
+  if (recurring.length) {
+    notes.push(`🔁 ${recurring.length} dépense(s) récurrente(s) détectée(s) : ` + recurring.map(g =>
+      `${g[0].label.replace(/\s+/g, " ").slice(0, 40)} (~${money(g[g.length - 1].amount)}/mois)`).join(" ; ") + ".");
+  }
+
+  const today = new Date();
+  if (m === today.toISOString().slice(0, 7) && today.getDate() >= 7) {
+    const days = new Date(today.getFullYear(), today.getMonth() + 1, 0).getDate();
+    const now = spent(inM(m));
+    const forecast = now / today.getDate() * days;
+    const budgets = cats.reduce((s, c) => s + Number(data.budgets[c] || 0), 0);
+    notes.push(`🔮 À ce rythme (${money(now)} en ${today.getDate()} jours), vos dépenses du mois pourraient atteindre environ ${money(forecast)}` +
+      (budgets ? `, pour ${money(budgets)} de budgets (${forecast > budgets ? "dépassement d'environ " + money(forecast - budgets) : "dans les limites"})` : "") +
+      ". Estimation approximative : elle ne tient pas compte des prélèvements à venir.");
+  }
+
+  $("insights").innerHTML = notes.length ? notes.map(n => `<p>${escapeHTML(n)}</p>`).join("")
+    : "<p class='hint'>Rien à signaler. Les analyses utilisent vos opérations : il faut plusieurs mois importés pour repérer les hausses et les abonnements.</p>";
 }
 
 /* GRAPHIQUES */
